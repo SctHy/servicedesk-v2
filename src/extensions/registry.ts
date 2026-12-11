@@ -2,216 +2,122 @@ import type { Action, ServiceDeskExtension } from './types.js'
 import type { Change } from '../changes/types.js'
 
 type Version = { ext: ServiceDeskExtension; activeRefs: number; draining: boolean }
+const VALID_KINDS = new Set(['EMAIL', 'EMP', 'NAME', 'PHONE', 'SECRET'])
+
 function immutable<T>(value: T): T {
   if (!value || typeof value !== 'object') return value
+  if (value instanceof RegExp) return Object.freeze(new RegExp(value.source, value.flags)) as unknown as T
+  if (value instanceof Date) return Object.freeze(new Date(value.getTime())) as unknown as T
+  if (value instanceof Map) return Object.freeze(new Map([...value].map(([k, v]) => [immutable(k), immutable(v)]))) as unknown as T
+  if (value instanceof Set) return Object.freeze(new Set([...value].map(immutable))) as unknown as T
   const copy = Array.isArray(value) ? [] : Object.create(Object.getPrototypeOf(value))
-  for (const k of Reflect.ownKeys(value)) {
-    if (Array.isArray(value) && k === 'length') continue
-    Object.defineProperty(copy, k, { value: immutable(Reflect.get(value, k)), enumerable: true })
-  }
+  for (const k of Reflect.ownKeys(value))
+    if (!Array.isArray(value) || k !== 'length') Object.defineProperty(copy, k, { value: immutable(Reflect.get(value, k)), enumerable: true })
   return Object.freeze(copy)
 }
+
 export class ExtensionRegistry {
   private listeners = new Set<(id: string) => void>()
-  onManifestChange(listener: (id: string) => void) {
-    this.listeners.add(listener)
-    return () => this.listeners.delete(listener)
-  }
   private versions = new Set<Version>()
   private current = new Map<string, Version>()
   private disabled = new Map<string, Set<string>>()
   private pins = new Map<string, Version>()
-  register(ext: ServiceDeskExtension) {
-    this.install(ext, false)
-  }
-  upgrade(ext: ServiceDeskExtension) {
-    this.install(ext, true)
-  }
+
+  onManifestChange(fn: (id: string) => void) { this.listeners.add(fn); return () => this.listeners.delete(fn) }
+  register(ext: ServiceDeskExtension) { this.install(ext, false) }
+  upgrade(ext: ServiceDeskExtension) { this.install(ext, true) }
+
   private install(ext: ServiceDeskExtension, upgrade: boolean) {
     const old = this.current.get(ext.id)
-    if (
-      !ext.id.trim() ||
-      !ext.version.trim() ||
-      !!old !== upgrade ||
-      [...this.versions].some((v) => v.ext.id === ext.id && v.ext.version === ext.version)
-    )
+    if (!ext.id.trim() || !ext.version.trim() || !!old !== upgrade || [...this.versions].some((v) => v.ext.id === ext.id && v.ext.version === ext.version))
       throw Error('Invalid extension identity or version')
-    const scenarios = new Set<string>()
-    const names = new Set<string>(),
-      policies = new Set<string>()
-    const fields = new Map(Object.entries({ email: 'EMAIL', employeeId: 'EMP', name: 'NAME' }))
-    for (const e of [...this.current.values()]
-      .filter((v) => v !== old)
-      .map((v) => v.ext)
-      .concat(ext)) {
-      for (const scenario of e.scenarios) {
-        if (!scenario.id || scenarios.has(scenario.id)) throw Error('Duplicate scenario')
-        scenarios.add(scenario.id)
+    const scenarios = new Set<string>(), names = new Set<string>(), policies = new Set<string>(), actionIds = new Set<string>()
+    const fields = new Map<string, string>([['email', 'EMAIL'], ['employeeId', 'EMP'], ['name', 'NAME']])
+    for (const e of [...this.current.values()].filter((v) => v !== old).map((v) => v.ext).concat(ext)) {
+      for (const s of e.scenarios) { if (!s.id || scenarios.has(s.id)) throw Error('Duplicate scenario'); scenarios.add(s.id) }
+      for (const t of [...e.observations, ...(e.retrievers ?? []), ...e.actions.map((a) => a.draftTool)]) {
+        if (!t.name.trim() || names.has(t.name)) throw Error('Duplicate tool: ' + t.name); names.add(t.name)
       }
-      for (const tool of [
-        ...e.observations,
-        ...(e.retrievers ?? []),
-        ...e.actions.map((a) => a.draftTool),
-      ]) {
-        if (!tool.name.trim() || names.has(tool.name)) throw Error('Duplicate tool: ' + tool.name)
-        names.add(tool.name)
-      }
-      const actionIds = new Set<string>()
       for (const a of e.actions) {
         const key = JSON.stringify([a.app, a.role])
-        if (
-          !a.id?.trim() ||
-          actionIds.has(a.id) ||
-          !a.app?.trim() ||
-          !a.role?.trim() ||
-          !Array.isArray(a.bumpTopics) ||
-          a.bumpTopics.some((topic) => !topic.trim()) ||
-          policies.has(key) ||
-          a.draftTool.executionMode !== 'sequential' ||
-          !a.requires?.length ||
-          a.requires.some((r) => !r.source || typeof r.accepts !== 'function') ||
-          [a.read, a.apply, a.revoke, a.resourceKey].some((fn) => typeof fn !== 'function')
-        )
-          throw Error('Invalid action policy')
-        actionIds.add(a.id)
-        policies.add(key)
+        if (!a.id?.trim() || actionIds.has(a.id) || !a.app?.trim() || !a.role?.trim() || !Array.isArray(a.bumpTopics) ||
+          a.bumpTopics.some((t) => !t.trim()) || policies.has(key) || a.draftTool.executionMode !== 'sequential' ||
+          !a.requires?.length || a.requires.some((r) => !r.source || typeof r.accepts !== 'function') ||
+          [a.read, a.apply, a.revoke, a.resourceKey].some((fn) => typeof fn !== 'function')) throw Error('Invalid action policy')
+        actionIds.add(a.id); policies.add(key)
       }
-      if (
-        Object.keys(e.privacy ?? {}).some((k) => !['extraDetectors', 'extraFieldKinds'].includes(k)) ||
-        e.privacy?.extraDetectors?.some((d) => typeof d.detect !== 'function')
-      )
+      if (Object.keys(e.privacy ?? {}).some((k) => k !== 'extraDetectors' && k !== 'extraFieldKinds') || e.privacy?.extraDetectors?.some((d) => typeof d.detect !== 'function'))
         throw Error('Invalid privacy configuration')
       for (const [k, v] of Object.entries(e.privacy?.extraFieldKinds ?? {})) {
-        if (
-          !['EMAIL', 'EMP', 'NAME', 'PHONE', 'SECRET'].includes(v) ||
-          (fields.has(k) && fields.get(k) !== v)
-        )
-          throw Error('Conflicting privacy rule')
+        if (!VALID_KINDS.has(v) || (fields.has(k) && fields.get(k) !== v)) throw Error('Conflicting privacy rule')
         fields.set(k, v)
       }
     }
-    // Bind detector methods to preserve class instances with private state.
-    const privacy = ext.privacy && {
-      ...ext.privacy,
-      extraDetectors: ext.privacy.extraDetectors?.map((d) => ({ detect: d.detect.bind(d) })),
-    }
-    const version = { ext: immutable({ ...ext, privacy }), activeRefs: 0, draining: false }
-    if (old) {
-      old.draining = true
-      if (!old.activeRefs) this.versions.delete(old)
-    }
-    this.current.set(ext.id, version)
-    this.versions.add(version)
-    for (const listener of this.listeners) listener(ext.id)
+    const privacy = ext.privacy && { ...ext.privacy, extraDetectors: ext.privacy.extraDetectors?.map((d) => ({ detect: d.detect.bind(d) })) }
+    const version: Version = { ext: immutable({ ...ext, privacy }), activeRefs: 0, draining: false }
+    if (old) { old.draining = true; if (!old.activeRefs) this.versions.delete(old) }
+    this.current.set(ext.id, version); this.versions.add(version)
+    for (const l of this.listeners) l(ext.id)
   }
+
   unload(id: string) {
     const v = this.current.get(id)
     if (!v) throw Error('Unknown extension')
-    this.current.delete(id)
-    v.draining = true
+    this.current.delete(id); v.draining = true
     if (!v.activeRefs) this.versions.delete(v)
-    for (const listener of this.listeners) listener(id)
+    for (const l of this.listeners) l(id)
   }
   setTenantEnabled(tenant: string, id: string, enabled: boolean) {
     if (!this.current.has(id)) throw Object.assign(Error('Unknown extension'), { statusCode: 404 })
-    const disabled = this.disabled.get(tenant) ?? new Set<string>()
-    if (enabled) disabled.delete(id)
-    else disabled.add(id)
-    this.disabled.set(tenant, disabled)
+    let set = this.disabled.get(tenant)
+    if (!set) this.disabled.set(tenant, (set = new Set()))
+    enabled ? set.delete(id) : set.add(id)
   }
-  isTenantEnabled(tenant: string, id: string) {
-    return this.current.has(id) && !this.disabled.get(tenant)?.has(id)
-  }
+  isTenantEnabled(tenant: string, id: string) { return this.current.has(id) && !this.disabled.get(tenant)?.has(id) }
   status(tenant = '') {
     return [...this.versions].map(({ ext, activeRefs, draining }) => ({
-      id: ext.id,
-      version: ext.version,
-      title: ext.title,
-      description: ext.description,
-      scenarios: ext.scenarios,
+      id: ext.id, version: ext.version, title: ext.title, description: ext.description, scenarios: ext.scenarios,
       uiManifest: {
         ...ext.uiManifest,
-        observationMeta: Object.fromEntries(
-          [...ext.observations, ...(ext.retrievers ?? [])].map((o) => [
-            o.name,
-            { title: o.label, ...o.uiMeta },
-          ]),
-        ),
-        actions: ext.actions.map((a) => ({
-          title: a.draftTool.label,
-          ...a.uiMeta,
-          id: a.id,
-          app: a.app,
-          role: a.role,
-          standalone: !!a.allowStandaloneDraft,
-        })),
+        observationMeta: Object.fromEntries([...ext.observations, ...(ext.retrievers ?? [])].map((o) => [o.name, { title: o.label, ...o.uiMeta }])),
+        actions: ext.actions.map((a) => ({ title: a.draftTool.label, ...a.uiMeta, id: a.id, app: a.app, role: a.role, standalone: !!a.allowStandaloneDraft })),
       },
-      activeRefs,
-      draining,
-      enabled: !draining && this.isTenantEnabled(tenant, ext.id),
+      activeRefs, draining, enabled: !draining && this.isTenantEnabled(tenant, ext.id),
     }))
   }
-  private releaseVersion(v: Version) {
-    if (--v.activeRefs === 0 && v.draining) this.versions.delete(v)
-  }
+  private releaseVersion(v: Version) { if (--v.activeRefs === 0 && v.draining) this.versions.delete(v) }
   acquireSnapshot(tenant: string) {
     const versions = [...this.current.values()].filter((v) => this.isTenantEnabled(tenant, v.ext.id))
     for (const v of versions) v.activeRefs++
     const extensions = Object.freeze(versions.map((v) => v.ext))
     let released = false
     return Object.freeze({
-      tenantId: tenant,
-      snapshotId: crypto.randomUUID(),
-      extensions,
+      tenantId: tenant, snapshotId: crypto.randomUUID(), get active() { return !released }, extensions,
       hooks: Object.freeze({
         beforeToolCall: Object.freeze(extensions.flatMap((e) => e.hooks?.beforeToolCall ?? [])),
         afterToolCall: Object.freeze(extensions.flatMap((e) => e.hooks?.afterToolCall ?? [])),
       }),
       uiManifests: Object.freeze(extensions.map((e) => e.uiManifest)),
-      observations: Object.freeze(
-        extensions.flatMap((e) => [...e.observations, ...(e.retrievers ?? [])]),
-      ),
+      observations: Object.freeze(extensions.flatMap((e) => [...e.observations, ...(e.retrievers ?? [])])),
       actions: Object.freeze(extensions.flatMap((e) => e.actions)),
       pin: (id: string, action: Action) => {
         const v = versions.find((v) => v.ext.actions.includes(action))
         if (released || !v) throw Error('Unavailable snapshot')
-        if (!this.pins.has(id)) {
-          this.pins.set(id, v)
-          v.activeRefs++
-        }
+        if (!this.pins.has(id)) { this.pins.set(id, v); v.activeRefs++ }
       },
-      release: () => {
-        if (!released) versions.forEach((v) => this.releaseVersion(v))
-        released = true
-      },
+      release: () => { if (!released) versions.forEach((v) => this.releaseVersion(v)); released = true },
     })
   }
   findAction(c: Change) {
     const pinned = this.pins.get(c.id)
-    const versions = pinned
-      ? [pinned]
-      : [...this.versions].filter((v) =>
-          c.extension_id
-            ? v.ext.id === c.extension_id && v.ext.version === c.extension_version
-            : !v.draining,
-        )
-    for (const version of versions) {
-      const action = version.ext.actions.find((a) => a.app === c.app && a.role === c.role)
-      if (!action) continue
-      return action
-    }
+    const vs = pinned ? [pinned] : [...this.versions].filter((v) => c.extension_id ? v.ext.id === c.extension_id && v.ext.version === c.extension_version : !v.draining)
+    for (const v of vs) { const a = v.ext.actions.find((x) => x.app === c.app && x.role === c.role); if (a) return a }
   }
   actionFor(c: Change) {
-    const action = this.findAction(c)
-    if (!action) throw Object.assign(Error('Pinned extension version unavailable'), { statusCode: 503 })
-    return action
+    const a = this.findAction(c)
+    if (!a) throw Object.assign(Error('Pinned extension version unavailable'), { statusCode: 503 })
+    return a
   }
-  finish(id: string) {
-    const v = this.pins.get(id)
-    if (v) {
-      this.pins.delete(id)
-      this.releaseVersion(v)
-    }
-  }
+  finish(id: string) { const v = this.pins.get(id); if (v) { this.pins.delete(id); this.releaseVersion(v) } }
 }
 export type ExtensionSnapshot = ReturnType<ExtensionRegistry['acquireSnapshot']>

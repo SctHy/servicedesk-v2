@@ -12,60 +12,32 @@ export interface Observation extends ToolDefinition {
   refreshArgs?(scope: string, ref: string): Record<string, unknown>
   execute(
     context: {
-      db: Store
-      auth: Auth
-      adapter: InvestigationSource
-      permissions: PermissionsAdapter
-      resolve(scope: string, ref: string): string
-      traceparent?: string
-      signal: AbortSignal
+      db: Store; auth: Auth; adapter: InvestigationSource; permissions: PermissionsAdapter
+      resolve(scope: string, ref: string): string; traceparent?: string; signal: AbortSignal
     },
     args: Record<string, any>,
   ): unknown
 }
-type Effect = (
-  adapter: PermissionsAdapter,
-  key: string,
-  change: Change,
-  trace?: string,
-) => Promise<void>
+type Effect = (adapter: PermissionsAdapter, key: string, change: Change, trace?: string, fencingToken?: number) => Promise<void>
 export interface Action {
-  id: string
-  app: string
-  role: string
+  id: string; app: string; role: string
   draftTool: ToolDefinition & { executionMode: 'sequential' }
   allowStandaloneDraft?: boolean
-  requires: readonly {
-    source: string
-    accepts(data: Evidence['data'], role: string, app: string): boolean
-  }[]
+  requires: readonly { source: string; accepts(data: Evidence['data'], role: string, app: string): boolean }[]
   resourceKey(change: Change): string
   read(...args: Parameters<Effect>): Promise<boolean | null>
-  apply: Effect
-  revoke: Effect
+  apply: Effect; revoke: Effect
   bumpTopics: readonly string[]
   uiMeta?: Record<string, unknown>
 }
 export interface ServiceDeskExtension {
-  id: string
-  version: string
-  title: string
-  description: string
-  promptFragment?: string
-  privacy?: VaultOptions
-  observations: readonly Observation[]
-  retrievers?: readonly Observation[]
-  actions: readonly Action[]
+  id: string; version: string; title: string; description: string
+  promptFragment?: string; privacy?: VaultOptions
+  observations: readonly Observation[]; retrievers?: readonly Observation[]; actions: readonly Action[]
   hooks?: Pick<AgentLoopConfig, 'beforeToolCall' | 'afterToolCall'>
   scenarios: readonly {
-    id: string
-    title: string
-    adapter?: (ctx: {
-      auth: Auth
-      permissions: PermissionsAdapter
-      demo: boolean
-      ticket(): Promise<Ticket>
-    }) => InvestigationSource | Promise<InvestigationSource>
+    id: string; title: string
+    adapter?: (ctx: { auth: Auth; permissions: PermissionsAdapter; demo: boolean; ticket(): Promise<Ticket> }) => InvestigationSource | Promise<InvestigationSource>
   }[]
   uiManifest: Record<string, unknown> & { demoControls?: Record<string, readonly string[]> }
 }

@@ -1,11 +1,4 @@
-interface Directory {
-  name: string
-  email: string
-  employeeId: string
-  license?: 'valid' | 'expired'
-  groups: string[]
-}
-
+interface Directory { name: string; email: string; employeeId: string; license?: 'valid' | 'expired'; groups: string[] }
 type Observation<T> = T | Promise<T>
 
 export interface InvestigationSource {
@@ -18,9 +11,7 @@ export interface InvestigationSource {
     samePrincipal: boolean | 'unknown'
     sameMailbox: boolean | 'unknown'
   }>
-  get_app_permissions(
-    email: string,
-  ): Observation<{ app: string; roles: string[] | null; directorySyncPending?: boolean }>
+  get_app_permissions(email: string): Observation<{ app: string; roles: string[] | null; directorySyncPending?: boolean }>
   get_service_events(email: string): Observation<{
     incident?: { occurredAt: string; requestId?: string }
     errorLogs: { eventAt: string; requestId?: string; status: number }[]

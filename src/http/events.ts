@@ -11,14 +11,8 @@ export function events(db: Store) {
   }
   return bus
 }
-export function notify(
-  db: Store,
-  tenant: string,
-  type: 'change' | 'ticket' | 'fault',
-  id?: string,
-) {
+export const notify = (db: Store, tenant: string, type: 'change' | 'ticket' | 'fault', id?: string) =>
   events(db).emit('tenant:' + tenant, { type, id })
-}
 
 export async function changeCommitted(db: Store, tenantId: string, id: string) {
   if (db instanceof PgStore) {
@@ -30,15 +24,11 @@ export async function changeCommitted(db: Store, tenantId: string, id: string) {
 }
 
 export function listenChanges(db: PgStore) {
-  return db.listenEvents(payload => {
+  return db.listenEvents((payload) => {
     let event
     try { event = JSON.parse(payload) } catch { return }
-    if (event?.kind === 'run' && typeof event.runId === 'string') {
-      events(db).emit('run:' + event.runId)
-      return
-    }
-    if (event?.type !== 'change' || typeof event.tenantId !== 'string' ||
-        typeof event.id !== 'string') return
+    if (event?.kind === 'run' && typeof event.runId === 'string') return void events(db).emit('run:' + event.runId)
+    if (event?.type !== 'change' || typeof event.tenantId !== 'string' || typeof event.id !== 'string') return
     notify(db, event.tenantId, 'change', event.id)
     if (event.wake === true) events(db).emit('jobs')
   })
